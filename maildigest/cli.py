@@ -19,6 +19,8 @@ from rich.markdown import Markdown
 from rich.markup import escape
 
 from maildigest.config import (
+    EXIT_KEYRING_LOCKED,
+    USER_CONFIG_DIR,
     MailboxConfig,
     _find_config_file,
     _init_keyring,
@@ -68,6 +70,11 @@ def setup_logging(debug: bool) -> None:
     logging.getLogger("apscheduler").setLevel(logging.WARNING)
 
 
+LOGIN_CHECK_FILE = USER_CONFIG_DIR / "login-check.sh"
+_LOGIN_CHECK_TILDE = "~/.config/maildigest/login-check.sh"
+LOGIN_CHECK_LINE = f"[ -r {_LOGIN_CHECK_TILDE} ] && . {_LOGIN_CHECK_TILDE}"
+
+
 def _build_unit(digest_bin: str) -> str:
     return f"""[Unit]
 Description=maildigest daemon
@@ -80,9 +87,31 @@ ExecStart={digest_bin} daemon
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=30
+# Keyring locked (no/wrong master password): restarting cannot help.
+RestartPreventExitStatus={EXIT_KEYRING_LOCKED}
 
 [Install]
 WantedBy=default.target
+"""
+
+
+def _build_login_check() -> str:
+    return f"""# maildigest login check: warn if the daemon is enabled but not running.
+# Written by `maildigest service install`. Source it from ~/.bashrc with:
+#   [ -r <this file> ] && . <this file>
+case $- in *i*) ;; *) return 0 ;; esac
+if command -v systemctl >/dev/null 2>&1 \\
+  && systemctl --user is-enabled --quiet maildigest 2>/dev/null \\
+  && ! systemctl --user is-active --quiet maildigest 2>/dev/null; then
+  if [ "$(systemctl --user show maildigest \\
+    -p ExecMainStatus --value 2>/dev/null)" = "{EXIT_KEYRING_LOCKED}" ]; then
+    printf '\\033[1;33m! maildigest is locked (keyring needs the master password).'
+    printf '\\033[0m Run: maildigest service start\\n'
+  else
+    printf '\\033[1;33m! maildigest daemon is not running.'
+    printf '\\033[0m Check: maildigest service status\\n'
+  fi
+fi
 """
 
 
@@ -761,6 +790,8 @@ def service_install() -> None:
     )
     unit = unit_dir / "maildigest.service"
     unit.write_text(_build_unit(digest_bin))
+    LOGIN_CHECK_FILE.parent.mkdir(parents=True, exist_ok=True)
+    LOGIN_CHECK_FILE.write_text(_build_login_check())
     try:
         subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
         subprocess.run(["systemctl", "--user", "enable", "maildigest"], check=True)
@@ -772,6 +803,11 @@ def service_install() -> None:
     _console.print("  [italic]Start:[/italic]   [bold]maildigest service start[/bold]")
     _console.print("  [italic]Status:[/italic]  [bold]maildigest service status[/bold]")
     _console.print("  [italic]Logs:[/italic]    [bold]maildigest service log[/bold]")
+    _console.print(
+        "\nTo be warned at login when the daemon is down (e.g. locked after a "
+        "reboot), add this line to your [bold]~/.bashrc[/bold]:"
+    )
+    _console.print(f"  {escape(LOGIN_CHECK_LINE)}", highlight=False)
 
 
 @service.command("uninstall")
@@ -782,6 +818,8 @@ def service_uninstall() -> None:
     unit = Path.home() / ".config" / "systemd" / "user" / "maildigest.service"
     if unit.exists():
         unit.unlink()
+    # The guarded ~/.bashrc line becomes a no-op once the script is gone.
+    LOGIN_CHECK_FILE.unlink(missing_ok=True)
     try:
         subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
     except subprocess.CalledProcessError as exc:
@@ -820,6 +858,12 @@ def service_start() -> None:
     passwd_file.chmod(stat.S_IRUSR | stat.S_IWUSR)  # 600 — owner only
     # The daemon reads and deletes this file on startup; we do not delete it here
     # because systemctl start returns before the daemon process has read it.
+    # Clear a failed state / start-limit hit from a previous locked start.
+    subprocess.run(
+        ["systemctl", "--user", "reset-failed", "maildigest"],
+        check=False,
+        capture_output=True,
+    )
     try:
         subprocess.run(["systemctl", "--user", "start", "maildigest"], check=True)
     except subprocess.CalledProcessError as exc:

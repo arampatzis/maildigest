@@ -266,12 +266,14 @@ maildigest service start
 maildigest service status
 ```
 
-`service install` does three things in one step:
+`service install` does four things in one step:
 
 1. Writes `~/.config/systemd/user/maildigest.service`
 2. Enables the service so it starts automatically (`systemctl --user enable`)
 3. Enables **linger** (`loginctl enable-linger`) so the daemon survives logout and
   starts at every boot — even when no user is logged in
+4. Writes `~/.config/maildigest/login-check.sh`, a login warning for when the
+  daemon is down (see [After a reboot](#after-a-reboot))
 
 ### Day-to-day management
 
@@ -296,10 +298,23 @@ master password on startup and cannot proceed without it.
 **What happens after a reboot:**
 
 1. The system boots; the user's systemd instance starts (linger ensures this).
-2. systemd attempts to start `maildigest.service`.
-3. The service waits at the password prompt (`StandardInput=tty`).
-4. You SSH into the server and run `maildigest service start` — this is enough to
-  supply the password and let the already-waiting unit proceed.
+2. systemd starts `maildigest.service`. With no master password available and no
+  terminal to prompt on, the daemon logs `Keyring is locked` and exits with code
+  78. The unit sets `RestartPreventExitStatus=78`, so systemd does not retry.
+3. You SSH into the server and run `maildigest service start`, which asks for the
+  password and starts the unit.
+
+**Login warning.** To be reminded at login, add this line to your `~/.bashrc`
+(`service install` prints it too):
+
+```bash
+[ -r ~/.config/maildigest/login-check.sh ] && . ~/.config/maildigest/login-check.sh
+```
+
+Interactive shells then print a warning whenever the service is enabled but not
+running — `maildigest is locked … Run: maildigest service start` after a reboot,
+or a generic "not running" message for other failures. The line is a no-op if
+the script is missing (e.g. after `service uninstall`).
 
 In practice this means one manual step after each reboot: SSH in and type the
 master password. This is an intentional trade-off — the password never touches

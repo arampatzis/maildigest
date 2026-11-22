@@ -22,6 +22,14 @@ VALID_DAYS = frozenset({"mon", "tue", "wed", "thu", "fri", "sat", "sun", "daily"
 
 _keyring = None  # CryptFileKeyring instance, set by _init_keyring()
 
+# Daemon exit code when the keyring cannot be unlocked (no/wrong master password).
+# The systemd unit sets RestartPreventExitStatus to this so it does not crash-loop.
+EXIT_KEYRING_LOCKED = 78
+
+
+class KeyringLockedError(RuntimeError):
+    """No master password is available and no terminal to prompt on."""
+
 
 def _imap_key(email: str) -> str:
     return f"imap:{email}"
@@ -36,11 +44,13 @@ def _email_env_key(email: str, prefix: str) -> str:
     return f"{prefix}_{safe}"
 
 
-def _init_keyring() -> None:
+def _init_keyring(interactive: bool = True) -> None:
     """Initialise the CryptFileKeyring singleton.
 
     Reads the master password from KEYRING_CRYPTFILE_PASSWORD env var if set
-    (useful for CI/testing), otherwise prompts interactively via getpass.
+    (useful for CI/testing), then from the runtime file written by
+    `service start`, otherwise prompts via getpass. With ``interactive=False``
+    the prompt is skipped and KeyringLockedError is raised instead.
     Must be called before any _get_secret / store_* calls.
     """
     global _keyring
@@ -59,6 +69,10 @@ def _init_keyring() -> None:
                 password = passwd_file.read_text().strip()
             finally:
                 passwd_file.unlink(missing_ok=True)
+    if not password and not interactive:
+        raise KeyringLockedError(
+            "Keyring is locked: no master password available (expected after a reboot)."
+        )
     if not password:
         is_new = not Path(kr.file_path).exists()
         password = getpass.getpass("Keyring master password: ")

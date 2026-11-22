@@ -549,3 +549,30 @@ class TestStoreAnthropicKey:
         mock_kr.set_password.assert_called_once_with(
             "maildigest", "anthropic_api_key", "sk-ant-test"
         )
+
+
+class TestInitKeyringNonInteractive:
+    def test_raises_locked_without_prompting(self, monkeypatch, tmp_path):
+        import maildigest.config as config_mod
+
+        monkeypatch.delenv("KEYRING_CRYPTFILE_PASSWORD", raising=False)
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+        with patch("getpass.getpass") as mock_getpass:
+            with pytest.raises(config_mod.KeyringLockedError):
+                config_mod._init_keyring(interactive=False)
+            mock_getpass.assert_not_called()
+
+    def test_reads_runtime_passwd_file_when_non_interactive(
+        self, monkeypatch, tmp_path
+    ):
+        import maildigest.config as config_mod
+
+        monkeypatch.delenv("KEYRING_CRYPTFILE_PASSWORD", raising=False)
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+        passwd_file = tmp_path / "maildigest.passwd"
+        passwd_file.write_text("secret\n")
+        monkeypatch.setattr(config_mod, "_keyring", None)
+        with patch("keyrings.cryptfile.cryptfile.CryptFileKeyring") as mock_kr_cls:
+            config_mod._init_keyring(interactive=False)
+        assert mock_kr_cls.return_value.keyring_key == "secret"
+        assert not passwd_file.exists()

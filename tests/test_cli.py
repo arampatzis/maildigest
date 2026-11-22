@@ -41,3 +41,20 @@ class TestMainGroup:
     def test_config_check_registered(self):
         result = CliRunner().invoke(main, ["config", "check", "--help"])
         assert result.exit_code == 0
+
+
+class TestServiceFiles:
+    def test_unit_prevents_restart_on_locked_keyring(self):
+        from maildigest.cli import _build_unit
+        from maildigest.config import EXIT_KEYRING_LOCKED
+
+        unit = _build_unit("/bin/maildigest")
+        assert f"RestartPreventExitStatus={EXIT_KEYRING_LOCKED}" in unit
+
+    def test_login_check_mentions_locked_exit_code(self):
+        from maildigest.cli import _build_login_check
+        from maildigest.config import EXIT_KEYRING_LOCKED
+
+        script = _build_login_check()
+        assert f'"{EXIT_KEYRING_LOCKED}"' in script
+        assert "maildigest service start" in script

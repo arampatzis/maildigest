@@ -127,6 +127,7 @@ class TestScheduleAll:
 
 class TestRunDaemon:
     def test_exits_on_init_keyring_failure(self):
+        from maildigest.config import EXIT_KEYRING_LOCKED
         from maildigest.daemon import run_daemon
 
         with patch(
@@ -134,7 +135,32 @@ class TestRunDaemon:
         ):
             with pytest.raises(SystemExit) as exc_info:
                 run_daemon()
-            assert exc_info.value.code == 1
+            assert exc_info.value.code == EXIT_KEYRING_LOCKED
+
+    def test_exits_locked_when_no_password_available(self):
+        from maildigest.config import EXIT_KEYRING_LOCKED, KeyringLockedError
+        from maildigest.daemon import run_daemon
+
+        with patch(
+            "maildigest.daemon._init_keyring", side_effect=KeyringLockedError("locked")
+        ):
+            with pytest.raises(SystemExit) as exc_info:
+                run_daemon()
+            assert exc_info.value.code == EXIT_KEYRING_LOCKED
+
+    def test_non_tty_stdin_disables_prompt(self):
+        from maildigest.daemon import run_daemon
+
+        with (
+            patch("maildigest.daemon.sys.stdin") as mock_stdin,
+            patch(
+                "maildigest.daemon._init_keyring", side_effect=RuntimeError("x")
+            ) as mock_init,
+        ):
+            mock_stdin.isatty.return_value = False
+            with pytest.raises(SystemExit):
+                run_daemon()
+            mock_init.assert_called_once_with(interactive=False)
 
     def test_starts_scheduler_with_loaded_config(self):
         from maildigest.daemon import run_daemon

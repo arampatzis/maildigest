@@ -2,12 +2,19 @@
 
 import logging
 import signal
+import sys
 
 from apscheduler.schedulers.blocking import BlockingScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from maildigest.cli import _run_mailbox_digest
-from maildigest.config import AppConfig, _init_keyring, load_config
+from maildigest.config import (
+    EXIT_KEYRING_LOCKED,
+    AppConfig,
+    KeyringLockedError,
+    _init_keyring,
+    load_config,
+)
 
 log = logging.getLogger(__name__)
 
@@ -15,12 +22,19 @@ _DAY_ORDER = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 
 
 def run_daemon(cfg_path: str | None = None) -> None:
-    """Prompt for keyring master password, then block on the APScheduler loop."""
+    """Unlock the keyring, then block on the APScheduler loop.
+
+    Exits with EXIT_KEYRING_LOCKED if the keyring cannot be unlocked; the systemd
+    unit treats that code as final instead of restarting.
+    """
     try:
-        _init_keyring()
+        _init_keyring(interactive=sys.stdin.isatty())
+    except KeyringLockedError as exc:
+        log.error("%s Run 'maildigest service start' to unlock.", exc)
+        raise SystemExit(EXIT_KEYRING_LOCKED) from exc
     except RuntimeError as exc:
-        log.exception("%s", exc)
-        raise SystemExit(1) from exc
+        log.error("%s Run 'maildigest service start' to retry.", exc)
+        raise SystemExit(EXIT_KEYRING_LOCKED) from exc
     cfg = load_config(cfg_path) if cfg_path else load_config()
     scheduler = BlockingScheduler()
     _schedule_all(scheduler, cfg)
