@@ -576,3 +576,40 @@ class TestInitKeyringNonInteractive:
             config_mod._init_keyring(interactive=False)
         assert mock_kr_cls.return_value.keyring_key == "secret"
         assert not passwd_file.exists()
+
+
+class TestVerifyKeyringPassword:
+    @pytest.fixture
+    def keyring_home(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+        return tmp_path
+
+    def _create_keyring(self, password):
+        from keyrings.cryptfile.cryptfile import CryptFileKeyring
+
+        kr = CryptFileKeyring()
+        kr.keyring_key = password  # creates the file with a reference entry
+        return kr.file_path
+
+    def test_accepts_correct_password(self, keyring_home):
+        from maildigest.config import verify_keyring_password
+
+        self._create_keyring("right")
+        verify_keyring_password("right")
+
+    def test_rejects_wrong_password(self, keyring_home):
+        from maildigest.config import KeyringMissingError, verify_keyring_password
+
+        self._create_keyring("right")
+        with pytest.raises(RuntimeError, match="Wrong master password") as info:
+            verify_keyring_password("wrong")
+        assert not isinstance(info.value, KeyringMissingError)
+
+    def test_missing_keyring_is_not_created(self, keyring_home):
+        from keyrings.cryptfile.cryptfile import CryptFileKeyring
+
+        from maildigest.config import KeyringMissingError, verify_keyring_password
+
+        with pytest.raises(KeyringMissingError):
+            verify_keyring_password("anything")
+        assert not Path(CryptFileKeyring().file_path).exists()

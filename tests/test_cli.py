@@ -58,3 +58,51 @@ class TestServiceFiles:
         script = _build_login_check()
         assert f'"{EXIT_KEYRING_LOCKED}"' in script
         assert "maildigest service start" in script
+
+
+class TestServiceStartPasswordCheck:
+    def _run(self, monkeypatch, tmp_path, passwords, verify_side_effect):
+        from unittest.mock import MagicMock, patch
+
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+        inactive = MagicMock(stdout="inactive\n")
+        with (
+            patch("maildigest.cli.subprocess.run", return_value=inactive) as run,
+            patch("getpass.getpass", side_effect=passwords),
+            patch(
+                "maildigest.cli.verify_keyring_password",
+                side_effect=verify_side_effect,
+            ),
+        ):
+            result = CliRunner().invoke(main, ["service", "start"])
+        started = any(
+            c.args[0][:3] == ["systemctl", "--user", "start"]
+            for c in run.call_args_list
+        )
+        return result, started
+
+    def test_wrong_password_three_times_does_not_start(self, monkeypatch, tmp_path):
+        err = RuntimeError("Wrong master password")
+        result, started = self._run(
+            monkeypatch, tmp_path, ["a", "b", "c"], [err, err, err]
+        )
+        assert result.exit_code != 0
+        assert not started
+        assert not (tmp_path / "maildigest.passwd").exists()
+
+    def test_retry_then_correct_password_starts(self, monkeypatch, tmp_path):
+        err = RuntimeError("Wrong master password")
+        result, started = self._run(monkeypatch, tmp_path, ["bad", "good"], [err, None])
+        assert result.exit_code == 0, result.output
+        assert started
+        assert (tmp_path / "maildigest.passwd").read_text() == "good"
+
+    def test_missing_keyring_fails_without_retry(self, monkeypatch, tmp_path):
+        from maildigest.config import KeyringMissingError
+
+        result, started = self._run(
+            monkeypatch, tmp_path, ["x"], [KeyringMissingError("No keyring found")]
+        )
+        assert result.exit_code != 0
+        assert "No keyring found" in result.output
+        assert not started

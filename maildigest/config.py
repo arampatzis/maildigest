@@ -31,6 +31,10 @@ class KeyringLockedError(RuntimeError):
     """No master password is available and no terminal to prompt on."""
 
 
+class KeyringMissingError(RuntimeError):
+    """The encrypted keyring file has not been created yet."""
+
+
 def _imap_key(email: str) -> str:
     return f"imap:{email}"
 
@@ -87,6 +91,27 @@ def _init_keyring(interactive: bool = True) -> None:
             "Wrong master password (or the keyring file is corrupted)."
         ) from exc
     _keyring = kr
+
+
+def verify_keyring_password(password: str) -> None:
+    """Check *password* against the existing keyring file without storing it.
+
+    Raises KeyringMissingError if the keyring file does not exist (never
+    creates one) and RuntimeError if the password is wrong / the file is corrupted.
+    """
+    from keyrings.cryptfile.cryptfile import CryptFileKeyring
+
+    kr = CryptFileKeyring()
+    if not Path(kr.file_path).exists():
+        raise KeyringMissingError(
+            f"No keyring found at {kr.file_path}. Run 'maildigest config setup' first."
+        )
+    try:
+        kr.keyring_key = password
+    except ValueError as exc:
+        raise RuntimeError(
+            "Wrong master password (or the keyring file is corrupted)."
+        ) from exc
 
 
 # ---------------------------------------------------------------------------

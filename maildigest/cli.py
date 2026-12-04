@@ -21,6 +21,7 @@ from rich.markup import escape
 from maildigest.config import (
     EXIT_KEYRING_LOCKED,
     USER_CONFIG_DIR,
+    KeyringMissingError,
     MailboxConfig,
     _find_config_file,
     _init_keyring,
@@ -33,6 +34,7 @@ from maildigest.config import (
     store_anthropic_key,
     store_credentials,
     validate_config_file,
+    verify_keyring_password,
     write_last_run,
 )
 from maildigest.fetcher import fetch_emails
@@ -850,7 +852,20 @@ def service_start() -> None:
     import getpass
     import stat
 
-    password = getpass.getpass("Keyring master password: ")
+    # Verify the password here: with Type=simple, systemd reports "active" before
+    # the daemon has tried it, so a wrong password would only show up later.
+    attempts = 3
+    for attempt in range(1, attempts + 1):
+        password = getpass.getpass("Keyring master password: ")
+        try:
+            verify_keyring_password(password)
+            break
+        except KeyringMissingError as exc:
+            raise click.ClickException(str(exc)) from exc
+        except RuntimeError as exc:
+            if attempt == attempts:
+                raise click.ClickException(str(exc)) from exc
+            _console.print(f"[red]{escape(str(exc))}[/red] Try again.")
 
     runtime_dir = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
     passwd_file = runtime_dir / "maildigest.passwd"
